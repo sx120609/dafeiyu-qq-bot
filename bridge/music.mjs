@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url';
 
 const script=path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))),'scripts','gpu-music','compose.py');
 const ssh=(config,command,{input,timeout=60_000,signal,binary=false}={})=>new Promise((resolve,reject)=>{
+  signal?.throwIfAborted();
   const child=spawn(config.ssh||'ssh',['-o','BatchMode=yes','-o','ConnectTimeout=15',config.musicHost||'gpu5090',command],{windowsHide:true,stdio:['pipe','pipe','pipe']});
   const out=[],err=[];child.stdout.on('data',d=>out.push(d));child.stderr.on('data',d=>err.push(d));
   const timer=setTimeout(()=>child.kill(),timeout);
@@ -41,8 +42,23 @@ export function composeMusic({prompt,lyrics='',seconds=60},config,{signal,run=ss
     if(!result)throw new Error('5090 上的作曲没跑完'+(made.code?`（退出码 ${made.code}）`:'')+(made.err.trim()?'：'+made.err.trim().split('\n').pop().slice(0,200):''));
     if(result.error)throw Object.assign(new Error(result.error),{status:503});
     if(!/^\/[\w\/.-]+\.mp3$/.test(result.file))throw new Error('5090 返回的文件名不对');
-    const fetched=await run(config,`cat '${result.file}' && rm -f '${result.file}'`,{timeout:120_000,signal,binary:true});
-    if(fetched.code!==0||fetched.out.length<1000)throw new Error('从 5090 取回音乐失败');
+    // 2026-11-29: "Find the root cause and fix it in the code": a broken SSH transfer must not lose a finished song.
+    // Keep the remote copy until a complete transfer succeeds, so retries read the same song instead of composing again.
+    let fetched,failure;
+    for(let attempt=0;attempt<3;attempt++){
+      signal?.throwIfAborted();
+      try{
+        fetched=await run(config,`cat '${result.file}'`,{timeout:120_000,signal,binary:true});
+        signal?.throwIfAborted();
+        if(fetched.code===0&&fetched.out.length>=1000){failure=null;break;}
+        failure=new Error(`从 5090 取回音乐失败（退出码 ${fetched.code??'未知'}，收到 ${fetched.out.length} 字节）`+
+          (fetched.err.trim()?'：'+fetched.err.trim().split('\n').pop().slice(0,200):''));
+      }catch(error){failure=error;}
+    }
+    signal?.throwIfAborted();
+    if(failure)throw failure;
+    // Cleanup cannot invalidate audio already received; leave the server copy if its SSH connection fails.
+    try{await run(config,`rm -f '${result.file}'`,{signal});}catch{}
     return {audio:fetched.out,seconds:result.seconds,took:result.took};
   };
   const next=queue.then(make,make);queue=next.catch(()=>{});return next;
