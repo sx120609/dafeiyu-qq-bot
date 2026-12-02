@@ -1376,9 +1376,13 @@ export const agentMethods = {
       case 'look_at_image': {
         if (!this.config.effectiveVisionEnabled) return '识图没开，看不了图。';
         const id = typeof input.message === 'string' ? input.message : undefined;
-        const message = id !== undefined ? this.groupRecentInputs.get(target.key)?.[id] : undefined;
-        if (!message || !message.images.length) return '那条消息没有图，或者已经找不到了。';
-        const frames = await this.agentFrames(message.images, 6, epoch, target, signal);
+        // 2026-12-02: Refresh QQ's expiring image URLs through the same lookup as read_file.
+        const message = id !== undefined ? await this.agentFindMessage(id, target) : undefined;
+        const images = message ? this.agentMediaIn(message.segments, ['image']).map(({data}) => new QQIncomingImage({
+          file: typeof data.file === 'string' ? data.file : '', url: typeof data.url === 'string' ? data.url : undefined
+        })) : [];
+        if (!images.length) return '那条消息没有图，或者已经找不到了。';
+        const frames = await this.agentFrames(images, 6, epoch, target, signal);
         if (!frames.length) return '图片下载不下来，看不了。';
         return this.modelClient.describeForAgent({key, config: this.config.ai, images: frames, question: typeof input.question === 'string' ? input.question : '这张图是什么',
           chat: this.chatLabel(target), reserve, signal});
