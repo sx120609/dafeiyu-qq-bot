@@ -1,6 +1,6 @@
 # Instructions for AI agents
 
-Read `docs/AI-HANDBOOK.md` first: what the bot is, how it is deployed on Windows, how to change and release it, and the owner's rules (no added limits or keyword refusals, find root causes instead of patching prompts, never touch the owner's own QQ, few restarts). README.md describes features and their history.
+Read `docs/AI-HANDBOOK.md` first: what the bot is, how it is deployed on Windows, how to change and release it, and the owner's rules (no added limits or keyword refusals, find root causes instead of patching prompts, never touch the owner's own QQ, few restarts). README.md describes what the bot does and how to use it.
 
 # Development storage
 
