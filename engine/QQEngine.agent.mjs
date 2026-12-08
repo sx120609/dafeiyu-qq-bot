@@ -558,18 +558,18 @@ export const agentMethods = {
       const gap = QQAgentPlan.pause(state.previous) - (Date.now() - state.lastSentAt.getTime()) / 1000;
       if (gap > 0) await taskSleep(gap * 1000, signal);
     }
-    const before = this.sends.confirmed;
     // A turn woken without new messages (a finished job, a reminder, a poke) still has someone to answer: the
     // latest message it has read (11-03: drawings in such turns were dropped for want of one).
     const latest = [...state.consumed, ...fresh].reverse().find(id => state.inputs[id] !== undefined);
-    const {done, sent, failed, messageIDs} = await this.performAgentPlan(plan, {target, persona, members: state.members, inputs: state.inputs, events,
+    const {done, sent, failed, messageIDs, spoke} = await this.performAgentPlan(plan, {target, persona, members: state.members, inputs: state.inputs, events,
       fresh: latest === undefined ? fresh : [...fresh.filter(id => id !== latest), latest], emojis, epoch, key, reserve, signal});
     // 2026-11-21: "Find the root cause and fix it in the code"; later actions need the IDs exposed by the send receipt.
     for (const id of messageIDs) state.messages.add(id);
     // Only what went out is a sent message; a refusal listed there marked a silent turn as a reply (11-03).
     state.sent.push(...sent);
     outcome.failed = failed || done.length === 0;
-    if (this.sends.confirmed > before) {
+    // 2026-12-08: "Find the root cause and fix it in the code"; daily totals can reset or change in another chat.
+    if (spoke) {
       state.spoke = true; state.lastSentAt = new Date(); state.firstSentAt ??= state.lastSentAt;
       state.previous = bubble.case === 'text' || bubble.case === 'voice' ? bubble._0 : '';
     }
@@ -852,7 +852,8 @@ export const agentMethods = {
     const targetMessage = (plan.target !== undefined ? inputs[plan.target] : undefined) ?? (fresh.at(-1) !== undefined ? inputs[fresh.at(-1)] : undefined);
     const answering = targetMessage?.sender;
     const done = [], sent = [], messageIDs = [];
-    const sentMessage = id => { if (id !== undefined && isInt64(id)) messageIDs.push(id); };
+    let spoke = false;
+    const sentMessage = id => { spoke = true; if (id !== undefined && isInt64(id)) messageIDs.push(id); };
     const send = async (...args) => sentMessage(await this.agentSend(...args));
     let failed = false, quoted = false, previous = '';
     const success = text => { done.push(text); sent.push(text); };
@@ -1046,7 +1047,7 @@ export const agentMethods = {
       }
     }
     this.noteAgent(target, done.length === 0 ? '想回但什么也没发出去' : done.join('，'), plan.note);
-    return {done, sent, failed, messageIDs};
+    return {done, sent, failed, messageIDs, spoke};
   },
 
   /// A voice message in QQ's own AI voice (groups only), through the same limits and bookkeeping as other sends.

@@ -6,6 +6,7 @@ import {OneBotFixture, ModelScript, tempDirectory, removeDirectory, wait, pause,
 import {QQEngine} from '../engine/QQEngine.mjs';
 import {DeepSeekClient} from '../engine/Services.mjs';
 import {QQPolicy} from '../engine/core/QQPolicy.mjs';
+import {QQVoice} from '../engine/QQVoice.mjs';
 
 async function rig(script) {
   const directory = tempDirectory();
@@ -26,6 +27,70 @@ const group = (id, sender, text) => ({post_type: 'message', self_id: 12345, user
 const friend = (id, text) => ({post_type: 'message', self_id: 12345, user_id: 54321, sender: {user_id: 54321}, message_type: 'private',
   sub_type: 'friend', message_id: id, message: [{type: 'text', data: {text}}]});
 const directed = model => model.calls.filter(item => item.purpose === 'director');
+
+for (const kind of ['text', 'partial text', 'QQ voice', 'forward']) {
+  test(`a successful ${kind} send prevents a silence nudge when daily usage rolls over`, async t => {
+    if (kind === 'QQ voice') t.mock.method(QQVoice, 'availability', async () => ({openAI: false, qqCharacter: 'synthetic-voice'}));
+    const r = await rig((purpose, messages) => {
+      if (purpose !== 'director') return {content: '不用'};
+      if (results(messages).length) return {content: '发送完毕'};
+      // 2026-12-08: "reproduce the error before fixing it"; the next reservation resets yesterday's totals.
+      r.engine.sends.rollover(new Date(2001, 0, 1));
+      r.engine.sends.confirmed = 7;
+      if (kind === 'QQ voice') return call('send_voice', {text: '已经收到你的消息'});
+      if (kind === 'forward') return call('send_forward', {messages: [{text: '已经收到你的消息'}]});
+      return call('send_message', {text: kind === 'partial text' ? '第一段\n\n第二段' : '已经收到你的消息'});
+    });
+    const request = r.fixture.request.bind(r.fixture);
+    let sends = 0;
+    r.fixture.request = value => {
+      if (value.action === 'send_group_msg' && ++sends === 2 && kind === 'partial text') return r.fixture.failed(value, 'synthetic send failure');
+      if (value.action === 'send_group_ai_record') { r.fixture.payloads.push(value.params); return r.fixture.ok(value, {}); }
+      return request(value);
+    };
+    try {
+      r.engine.add(r.engine.contacts.find(contact => contact.number === '99999'));
+      r.engine.config.targets[0].enabled = true;
+      r.engine.start();
+      const message = group(83, 54321, '请回复我');
+      message.message.unshift({type: 'at', data: {qq: '12345'}});
+      r.fixture.inject([message]);
+      assert.ok(await wait(() => r.engine.agentTurns.at(-1)?.note.includes('发送完毕'), 12));
+      assert.equal(r.engine.sends.confirmed, 1);
+      assert.equal(directed(r.model).some(item => item.input.includes('这一轮还一句话都没发')), false);
+      assert.ok(r.engine.agentTurns.at(-1).firstSendSeconds >= 0);
+      if (kind === 'partial text') assert.match(r.engine.agentTurns.at(-1).errands[0].result, /消息编号：99/);
+    } finally { await r.stop(); }
+  });
+}
+
+test('another chat sending during a reaction does not hide this turn\'s silence', async () => {
+  const r = await rig((purpose, messages) => {
+    if (purpose !== 'director') return {content: '不用'};
+    return results(messages).length ? {content: '贴完了'} : call('react', {message: '84', emoji: '赞'});
+  });
+  const request = r.fixture.request.bind(r.fixture);
+  r.fixture.request = value => {
+    if (value.action === 'set_msg_emoji_like') {
+      const ticket = r.engine.sends.reserve('another-chat', {globalIntervalSeconds: 0}, 0);
+      r.engine.sends.finish(ticket, true);
+    }
+    return request(value);
+  };
+  try {
+    r.engine.add(r.engine.contacts.find(contact => contact.number === '99999'));
+    r.engine.config.targets[0].enabled = true;
+    r.engine.start();
+    const message = group(84, 54321, '请回复我');
+    message.message.unshift({type: 'at', data: {qq: '12345'}});
+    r.fixture.inject([message]);
+    assert.ok(await wait(() => r.engine.agentTurns.at(-1)?.note === '贴完了'));
+    assert.equal(r.fixture.reactions.length, 1);
+    assert.equal(r.fixture.payloads.length, 0);
+    assert.ok(directed(r.model).some(item => item.input.includes('这一轮还一句话都没发')));
+    assert.equal(r.engine.agentTurns.at(-1).firstSendSeconds, undefined);
+  } finally { await r.stop(); }
+});
 
 for (const rejectSecond of [false, true]) {
   test(`sent message IDs remain usable by react after ${rejectSecond ? 'a partial send' : 'a split send'}`, async () => {

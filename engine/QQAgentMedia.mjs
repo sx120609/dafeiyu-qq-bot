@@ -209,10 +209,10 @@ export const mediaMethods = {
     this.check(epoch, target.key, target);
     const last = context.fresh?.at(-1);
     const answering = last !== undefined ? state.inputs[last]?.sender : undefined;
-    const before = this.sends.confirmed;
     await this.agentSend(target, segments, text, answering, epoch, signal, override);
     state.sent.push(done);
-    if (this.sends.confirmed > before) { state.spoke = true; state.lastSentAt = new Date(); state.firstSentAt ??= state.lastSentAt; state.previous = ''; }
+    // 2026-12-08: "Find the root cause and fix it in the code"; this send's receipt survives a daily usage reset.
+    state.spoke = true; state.lastSentAt = new Date(); state.firstSentAt ??= state.lastSentAt; state.previous = '';
     this.noteAgent(target, done, '');
     return undefined;
   },
