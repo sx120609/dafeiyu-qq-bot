@@ -27,3 +27,38 @@ test('Grok searches with web_search alone and its answer, links and cost come ba
   await assert.rejects(grokSearch({query: 'x'}, config, {run: async () => ({out: 'You are not authenticated.', err: ''})}), /grok login/);
   await assert.rejects(grokSearch({query: 'x'}, config, {run: async () => ({out: JSON.stringify({text: '', stopReason: 'max_turn_requests'}), err: ''})}), /没收住/);
 });
+
+test('Grok preserves structured failures instead of diagnosing every login mention as missing credentials', async () => {
+  const config = {tempRoot: os.tmpdir()};
+  const run = async () => ({code: 1, err: '', out: JSON.stringify({type: 'error',
+    message: 'Failed to load authentication settings: invalid TOML'})});
+  await assert.rejects(grokSearch({query: 'x'}, config, {run}), error => {
+    assert.match(error.message, /invalid TOML/);
+    assert.doesNotMatch(error.message, /grok login/);
+    return true;
+  });
+});
+
+test('Grok identifies the real headless sign-in failure and can succeed after login', async () => {
+  const config = {tempRoot: os.tmpdir()};
+  const run = async () => ({code: 1, err: '', out: JSON.stringify({type: 'error',
+    message: 'Not signed in. To authenticate without a browser, run:\n  grok login --device-code'})});
+  await assert.rejects(grokSearch({query: 'x'}, config, {run}), error => {
+    assert.equal(error.code, 'GROK_AUTH_REQUIRED');
+    assert.match(error.message, /grok login/);
+    return true;
+  });
+  const found = await grokSearch({query: 'x'}, config, {run: async () => ({code: 0, err: '',
+    out: JSON.stringify({text: 'Search result after login'})})});
+  assert.equal(found.text, 'Search result after login');
+});
+
+test('Grok does not return partial text from an unsuccessful process or an error result', async () => {
+  const config = {tempRoot: os.tmpdir()};
+  for (const result of [
+    {code: 1, err: 'Search service unavailable', out: JSON.stringify({text: 'Partial answer'})},
+    {code: 0, err: '', out: JSON.stringify({type: 'error', text: 'Partial answer', message: 'Search service unavailable'})},
+  ]) {
+    await assert.rejects(grokSearch({query: 'x'}, config, {run: async () => result}), /Search service unavailable/);
+  }
+});

@@ -40,11 +40,18 @@ export async function grokSearch({query,scope='all'},config,{signal,run=spawnGro
     '--output-format','json','--max-turns','8'];
   const env={...process.env,GROK_WEB_SEARCH_MODEL:process.env.GROK_WEB_SEARCH_MODEL||config.grokSearchModel||'grok-4.6'};
   const started=Date.now();
-  const {out,err}=await run(grokPath(config),args,{cwd:dir,env,signal,timeout:timeoutMs});
+  const {code,out,err}=await run(grokPath(config),args,{cwd:dir,env,signal,timeout:timeoutMs});
   if(signal?.aborted)throw new Error('搜索已取消');
   let result;try{result=JSON.parse(out.slice(out.indexOf('{')));}catch{}
-  const said=String(err||'').trim().split('\n').filter(Boolean).pop()||'';
-  if(!result||typeof result.text!=='string')throw new Error('本机 Grok Build 没给出结果'+(/authenticat|login|sign in/i.test(out+err)?'：要先在这台电脑上用 grok login 登录':said?'：'+said.slice(0,200):''));
+  // 2026-12-12: "Find the root cause and fix it in the code": headless failures carry a JSON message;
+  // matching any mention of authentication hides configuration errors and ignores failed process exits.
+  if((code!==undefined&&code!==0)||result?.type==='error'||!result||typeof result.text!=='string'){
+    const said=String((result?.type==='error'&&typeof result.message==='string'?result.message:'')||err||out||'').trim();
+    const needsLogin=/\b(?:not (?:signed|logged) in|not authenticated|authentication (?:failed|required)|(?:please |must |need to )(?:log in|sign in))\b/i.test(said);
+    const error=new Error('本机 Grok Build 没给出结果'+(needsLogin?'：要先在这台电脑上用 grok login 登录':said?'：'+said.slice(0,200):''));
+    if(needsLogin)error.code='GROK_AUTH_REQUIRED';
+    throw error;
+  }
   if(!result.text.trim())throw new Error(result.stopReason==='max_turn_requests'?'Grok 搜了几轮没收住，换个更具体的说法再搜':'Grok 没搜出东西');
   const [model,used]=Object.entries(result.modelUsage||{})[0]||['grok',{}];
   const sources=[...new Set(result.text.match(/https?:\/\/[^\s)）\]」>]+/g)||[])];
