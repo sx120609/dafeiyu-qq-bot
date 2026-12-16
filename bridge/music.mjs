@@ -21,6 +21,20 @@ const ssh=(config,command,{input,timeout=60_000,signal,binary=false}={})=>new Pr
   child.stdin.on('error',()=>{});child.stdin.end(input??'');
 });
 
+async function connect(config,command,options,run){
+  // 2026-12-16: "Find the root cause and fix it in the code": a banner timeout happens before the command runs.
+  // Retry only proven connection failures; replaying a command after an ambiguous disconnect could compose twice.
+  for(let attempt=0;attempt<3;attempt++){
+    options.signal?.throwIfAborted();
+    const result=await run(config,command,options);
+    options.signal?.throwIfAborted();
+    const unconnected=result.code===255&&!result.out.length&&
+      /^(?:Connection timed out during banner exchange|ssh: connect to host .+ port \d+: (?:Connection timed out|Operation timed out|Connection refused|No route to host|Network is unreachable))\r?$/m.test(result.err);
+    if(!unconnected)return result;
+    if(attempt===2)throw Object.assign(new Error('连不上 5090（SSH 建连失败，远程命令尚未执行）：'+result.err.trim().split('\n').pop().slice(0,200)),{status:503});
+  }
+}
+
 let queue=Promise.resolve(),installed=null;
 /** {audio (MP3 bytes), seconds, took}. */
 export function composeMusic({prompt,lyrics='',seconds=60},config,{signal,run=ssh}={}){
@@ -31,13 +45,13 @@ export function composeMusic({prompt,lyrics='',seconds=60},config,{signal,run=ss
     // The script on the server follows the one in this repository.
     const source=await fs.readFile(script,'utf8');
     if(installed!==source){
-      const copied=await run(config,'mkdir -p ~/dafeiyu-music && cat > ~/dafeiyu-music/compose.py',{input:source,signal});
+      const copied=await connect(config,'mkdir -p ~/dafeiyu-music && cat > ~/dafeiyu-music/compose.py',{input:source,signal},run);
       if(copied.code!==0)throw new Error('5090 连不上或写不进去：'+(copied.err.trim().split('\n').pop()||copied.code));
       installed=source;
     }
     const model=config.musicModelDir||'$HOME/liubei-music/model',python=config.musicPython||'$HOME/liubei-music/venv/bin/python';
-    const made=await run(config,`cd ~/dafeiyu-music && MUSIC_MODEL_DIR="${model}" "${python}" compose.py 2>>~/dafeiyu-music/compose.err`,
-      {input:JSON.stringify({prompt:prompt.trim(),lyrics:lyrics.trim(),duration}),timeout:(duration*2+180)*1000,signal});
+    const made=await connect(config,`cd ~/dafeiyu-music && MUSIC_MODEL_DIR="${model}" "${python}" compose.py 2>>~/dafeiyu-music/compose.err`,
+      {input:JSON.stringify({prompt:prompt.trim(),lyrics:lyrics.trim(),duration}),timeout:(duration*2+180)*1000,signal},run);
     let result;try{result=JSON.parse(made.out.trim().split('\n').pop());}catch{}
     if(!result)throw new Error('5090 上的作曲没跑完'+(made.code?`（退出码 ${made.code}）`:'')+(made.err.trim()?'：'+made.err.trim().split('\n').pop().slice(0,200):''));
     if(result.error)throw Object.assign(new Error(result.error),{status:503});
