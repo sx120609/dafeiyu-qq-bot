@@ -21,6 +21,16 @@ const ssh=(config,command,{input,timeout=60_000,signal,binary=false}={})=>new Pr
   child.stdin.on('error',()=>{});child.stdin.end(input??'');
 });
 
+export async function checkMusicConnection(config,{signal,run=ssh}={}){
+  // 2026-12-16: "Find the root cause and fix it in the code": a loaded retry patch does not prove SSH recovered.
+  // Authenticate and execute a no-op; a TCP connection alone can be accepted by a tunnel without reaching SSH.
+  signal?.throwIfAborted();
+  const result=await run(config,'true',{timeout:30_000,signal});
+  signal?.throwIfAborted();
+  if(result.code!==0)throw Object.assign(new Error('5090 SSH 连通性检查失败：'+
+    (result.err.trim().split('\n').pop()||`连接未完成（退出码 ${result.code??'未知'}）`).slice(0,200)),{status:503});
+}
+
 async function connect(config,command,options,run){
   // 2026-12-16: "Find the root cause and fix it in the code": a banner timeout happens before the command runs.
   // Retry only proven connection failures; replaying a command after an ambiguous disconnect could compose twice.
