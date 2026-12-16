@@ -21,14 +21,21 @@ const ssh=(config,command,{input,timeout=60_000,signal,binary=false}={})=>new Pr
   child.stdin.on('error',()=>{});child.stdin.end(input??'');
 });
 
+function sshFailure(result){
+  // 2026-12-16: "Find the root cause and fix it in the code": the last SSH line loses the failed handshake phase.
+  // Put the cause first so the background job's 40-character preview does not end at an unexplained "Connect".
+  const lines=result.err.trim().split(/\r?\n/).filter(Boolean);
+  const reason=lines.includes('Connection timed out during banner exchange')?'SSH 服务端握手超时：':'';
+  return reason+(lines.join('；')||`连接未完成（退出码 ${result.code??'未知'}）`).slice(0,200);
+}
+
 export async function checkMusicConnection(config,{signal,run=ssh}={}){
   // 2026-12-16: "Find the root cause and fix it in the code": a loaded retry patch does not prove SSH recovered.
   // Authenticate and execute a no-op; a TCP connection alone can be accepted by a tunnel without reaching SSH.
   signal?.throwIfAborted();
   const result=await run(config,'true',{timeout:30_000,signal});
   signal?.throwIfAborted();
-  if(result.code!==0)throw Object.assign(new Error('5090 SSH 连通性检查失败：'+
-    (result.err.trim().split('\n').pop()||`连接未完成（退出码 ${result.code??'未知'}）`).slice(0,200)),{status:503});
+  if(result.code!==0)throw Object.assign(new Error('5090 SSH 连通性检查失败：'+sshFailure(result)),{status:503});
 }
 
 async function connect(config,command,options,run){
@@ -41,7 +48,7 @@ async function connect(config,command,options,run){
     const unconnected=result.code===255&&!result.out.length&&
       /^(?:Connection timed out during banner exchange|ssh: connect to host .+ port \d+: (?:Connection timed out|Operation timed out|Connection refused|No route to host|Network is unreachable))\r?$/m.test(result.err);
     if(!unconnected)return result;
-    if(attempt===2)throw Object.assign(new Error('连不上 5090（SSH 建连失败，远程命令尚未执行）：'+result.err.trim().split('\n').pop().slice(0,200)),{status:503});
+    if(attempt===2)throw Object.assign(new Error('连不上 5090：'+sshFailure(result)+'（SSH 建连失败，远程命令尚未执行）'),{status:503});
   }
 }
 
